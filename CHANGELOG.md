@@ -5,6 +5,19 @@ Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.0.0/).
 
 Ältere Versionen: [CHANGELOG-Archiv.md](CHANGELOG-Archiv.md)
 
+## [0.18.0] - 2026-12-14
+
+### Added
+- **go-e nach einem Adresswechsel wiederfinden** (Anlass: eine FRITZ!Box vergab neue DHCP-Adressen): ChargerHub merkt sich die
+  Seriennummer und sucht bei einem Ausfall, höchstens alle 5 Minuten, per DNS-SD (`_go-e_go-eCharger._tcp`) danach. Die neue
+  Adresse steht in einem Attribut, die Property „Host“ wird nicht geschrieben; Meldungen-Log und Formularzeile nennen sie.
+- **Schutz vor vertauschten Adressen:** Meldet sich unter der Adresse eine andere go-e, werden ihre Werte nicht gelesen und es wird
+  nichts geschrieben (auch keine PV-Daten per HTTP).
+
+### Fixed
+- Eine nicht erreichbare Wallbox blieb im Status 102 („aktiv“): der Status 201 war definiert, wurde aber nie gesetzt. Nach drei
+  erfolglosen Lesezyklen steht er jetzt, mit Meldung „Wallbox unter … nicht erreichbar (seit …)“, für alle Hersteller.
+
 ## [0.17.1] - 2026-11-27
 
 ### Fixed

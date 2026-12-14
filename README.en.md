@@ -102,6 +102,12 @@ Many wallboxes and RS485 gateways accept only **one** Modbus TCP connection at a
 
 Four variables show whether commands arrive: `ctl_write_fail_count` (count), `ctl_write_fail_time`, `ctl_write_fail_text` (reason) and `ctl_write_ok_time`. “Stuck” means `ctl_write_fail_time` > `ctl_write_ok_time`; the EMS evaluates them. The reason (for example “Connection refused”) is also in the message log.
 
+## Wallbox not reachable, new IP address
+
+If a wallbox does not answer for three read cycles, the instance shows status 201 (“not reachable”) with a message naming address and time. The values read last remain; the status and `lastSeenAt` say whether they are current.
+
+The **go-eCharger** announces itself by mDNS (`_go-e_go-eCharger._tcp`) with its serial number. ChargerHub remembers it at the first contact and, on a failure, searches for it through Symcon’s DNS-SD instance (at most every 5 minutes). The new address is used and named in the form and the message log; your entry “IP address” is not changed. If a **different** go-e answers at the entered address (swapped addresses), its values are not read and nothing is written to it. Required are a DNS-SD instance in Symcon and a direct connection (not through the Symbox gateway). Other manufacturers are not searched for. A fixed address in your router is still the best choice.
+
 ## Archiving
 
 ChargerHub archives measured values and counters **only if the user switches it on** (form, panel “Polling”: “Archive variables”, off by default). The Dashboard (history charts, charging sessions, costs) and MigrationsHub for a device change need archived values. Cumulative energy counters (total energy, energy per RFID card) are archived as counters (aggregation type 1). Instances that already archived before this setting existed keep archiving as before; “Disable archiving” is additionally shown there. Archiving that was switched on from outside (for example by the device takeover) is not switched off by ChargerHub.

@@ -672,6 +672,29 @@ $slowRes = $slowClient->getChargePoint();
 $slowDt = microtime(true) - $t0;
 check('openWB: antwortet die Primary nicht, endet die Anfrage nach der Wartezeit mit klarem Hinweis', $slowRes === null && $slowDt >= 0.9 && $slowDt < 5 && strpos($slowClient->getLastError(), 'ohne Antwort') !== false);
 fclose($slow);
+// Erreichbarkeit und Adresswechsel
+check('Wiederfinden: Adresse zur Seriennummer (führende Nullen egal), sonst null', CHUB_Find::addressForSerial([['txt' => CHUB_Find::txt(['serial=050306', 'x=1']), 'address' => '192.168.1.5']], '50306') === '192.168.1.5' && CHUB_Find::addressForSerial([['txt' => ['serial' => '1'], 'address' => 'a']], '2') === null && CHUB_Find::addressForSerial([['txt' => ['serial' => ''], 'address' => 'a']], '') === null);
+class NetHub extends ChargerHub { public array $net = []; protected function NetworkCandidates(): array { return $this->net; } }
+function ZC_QueryServiceType($a, $b, $c) { return []; }
+$nh = new NetHub(820); $nh->prop = ['Manufacturer' => 'goe', 'Active' => true, 'Host' => '10.0.0.1', 'ConnectionType' => 'direct'];
+$nh->WriteAttributeString('DeviceSerialLearned', json_encode(['host' => '10.0.0.1', 'serial' => '050306']));
+$nh->net = [['txt' => ['serial' => '050306'], 'address' => '10.0.0.9']];
+$tr = new ReflectionMethod($nh, 'TrackReachability'); $eff = new ReflectionMethod($nh, 'EffHost');
+$tr->invoke($nh, false); $tr->invoke($nh, false);
+check('Erreichbarkeit: nach zwei Fehlern noch kein Status 201 und keine Suche', ($nh->status ?? 0) !== 201 && $eff->invoke($nh) === '10.0.0.1');
+$tr->invoke($nh, false);
+check('Erreichbarkeit: dritter Fehler -> Status 201, go-e wird unter neuer Adresse gefunden', $nh->status === 201 && $eff->invoke($nh) === '10.0.0.9' && $nh->ReadPropertyString('Host') === '10.0.0.1');
+$tr->invoke($nh, true);
+check('Erreichbarkeit: wieder erreichbar -> Status 102', $nh->status === 102 && $nh->ReadAttributeInteger('FailCount') === 0);
+$nh->prop['Host'] = '10.0.0.2';
+check('Adresse: ändert der Nutzer den Eintrag, gilt wieder sein Eintrag', $eff->invoke($nh) === '10.0.0.2');
+$kh = new NetHub(821); $kh->prop = ['Manufacturer' => 'keba', 'Active' => true, 'Host' => '10.0.0.3'];
+$kt = new ReflectionMethod($kh, 'TrackReachability'); $kt->invoke($kh, false); $kt->invoke($kh, false); $kt->invoke($kh, false);
+check('Erreichbarkeit: auch ohne mDNS (KEBA) Status 201, Adresse unverändert', $kh->status === 201 && (new ReflectionMethod($kh, 'EffHost'))->invoke($kh) === '10.0.0.3');
+$wd = new NetHub(822); $wd->prop = ['Manufacturer' => 'goe', 'Active' => true, 'Host' => '10.0.0.1'];
+$wd->WriteAttributeBoolean('WrongDevice', true);
+$res = (new ReflectionMethod($wd, 'ApplyControlWrite'))->invoke($wd, 'ctl_enable', true);
+check('Falsche Wallbox unter der Adresse: nichts wird geschrieben', $res === false && count(array_filter($wd->logs, fn ($l) => $l[0] === KL_ERROR && strpos($l[1], 'andere Wallbox') !== false)) === 1);
 check('Messung: bei inaktiver Instanz nicht gestartet', strpos($mHub2->MeasureChargeCurve(), 'inaktiv') !== false);
 $mHub3 = new ChargerHub(805); $mHub3->prop = ['Manufacturer' => 'goe', 'Active' => true, 'ManagedBy' => 'tibber'];
 check('Messung: bei fremdem Regler nicht gestartet', strpos($mHub3->MeasureChargeCurve(), 'anderer Regler') !== false);

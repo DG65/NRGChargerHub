@@ -101,6 +101,12 @@ Viele Wallboxen und RS485-Gateways nehmen nur **eine** Modbus-TCP-Verbindung gle
 
 Ob Befehle ankommen, zeigen vier Variablen: `ctl_write_fail_count` (Anzahl), `ctl_write_fail_time`, `ctl_write_fail_text` (Grund) und `ctl_write_ok_time`. „Hängt“ heißt `ctl_write_fail_time` > `ctl_write_ok_time`; das EMS wertet sie aus. Der Fehlergrund (z. B. „Connection refused“) steht außerdem im Meldungen-Log.
 
+## Wallbox nicht erreichbar, neue IP-Adresse
+
+Antwortet eine Wallbox drei Lesezyklen lang nicht, zeigt die Instanz den Status 201 („nicht erreichbar“) mit einer Meldung samt Adresse und Zeitpunkt. Die zuletzt gelesenen Werte bleiben stehen; ob sie aktuell sind, sagen der Status und `lastSeenAt`.
+
+**go-eCharger** meldet sich per mDNS (`_go-e_go-eCharger._tcp`) mit seiner Seriennummer. ChargerHub merkt sich diese beim ersten Kontakt und sucht bei einem Ausfall (höchstens alle 5 Minuten) über Symcons DNS-SD-Instanz danach. Die neue Adresse wird verwendet und im Formular und im Meldungen-Log genannt; dein Eintrag „IP-Adresse“ wird nicht verändert. Meldet sich unter der eingetragenen Adresse eine **andere** go-e (Adresstausch), werden ihre Werte nicht gelesen, und es wird nichts an sie geschrieben. Voraussetzung sind eine DNS-SD-Instanz in Symcon und eine direkte Verbindung (nicht über das Symbox-Gateway). Andere Hersteller werden nicht gesucht. Am besten bleibt trotzdem eine feste Adresse im Router.
+
 ## Archivierung
 
 Der ChargerHub archiviert Messwerte und Zähler **nur, wenn der Nutzer es einschaltet** (Formular, Panel „Polling“: „Variablen archivieren“, Standard aus). Das Dashboard (Verlaufsgrafiken, Ladesitzungen, Kosten) und der MigrationsHub bei einem Gerätewechsel brauchen archivierte Werte. Kumulative Energiezähler (Gesamtenergie, Energie je RFID-Karte) werden als Zähler (Aggregationstyp 1) archiviert. Instanzen, die schon vor dieser Einstellung archivierten, archivieren wie bisher weiter; dort erscheint zusätzlich „Archivierung deaktivieren“. Eine von außen eingeschaltete Archivierung (etwa durch die Geräte-Übernahme) schaltet der ChargerHub nicht ab.

@@ -27,6 +27,7 @@
 
 require_once __DIR__ . '/../libs/CHUB_Text.php';
 require_once __DIR__ . '/../libs/CHUB_Calib.php';
+require_once __DIR__ . '/../libs/CHUB_Find.php';
 
 class CHUB_ModbusTcpClient
 {
@@ -3502,15 +3503,16 @@ class ChargerHub extends IPSModule
 
     // „Was ist neu"-Banner (siehe newsBanner()/AckNews()) — Verbund-Konvention
     // für die Formular-Optik (SUITE.md, Referenz InverterHub).
-    private const NEWS_VERSION = '0.17.0';
+    private const NEWS_VERSION = '0.18.0';
     // Modulversion für die Anzeige im Doku-Panel (gleich library.json, Prüfstand vergleicht).
-    private const VERSION = '0.17.1';
+    private const VERSION = '0.18.0';
     private const MODBUS_GATEWAY_GUID = '{A5F663AB-C400-4FE5-B207-4D67CC030564}';
     private const BRIDGE_GUID = '{70A95152-45C4-4E07-9563-FB3AF5D88A40}';
     private const LICENSE_URL = 'https://github.com/DG65/NRGChargerHub/blob/beta/LICENSE';
     private const PAYPAL_URL = 'https://paypal.me/DietmarGureth';
     private const FORUM_THREAD_URL = 'https://community.symcon.de/t/modul-nrg-stack-chargerhub-ein-modbus-tcp-modul-fuer-viele-wallboxen-netzwerksuche/144397';
     private const NEWS_ITEMS = [
+        'New: a wallbox that can no longer be reached now shows the instance status “not reachable” with a message (so far it stayed “active” with the old values). go-e chargers are found again by their serial number (mDNS) after their IP address changed; your entry “IP address” is not changed. Please still give the wallbox a fixed address in your router.',
         'New: “Measure charging speed” (panel “Operation”). ChargerHub runs through the current steps once and measures how fast the connected vehicle can charge, so a planner (the EMS) knows how many quarter hours a charge needs. The result is reported in contract 1.15 (measuredMaxPowerW); it is cleared when the vehicle is unplugged. New: charging windows from outside (CHUB_SetPlanWindows, field planWindows) can be shown in a daily plan.',
         'New: “Group (optional)” (panel “Control authority & safety”). Give charge points a free group name such as “Garage”; the Dashboard energy flow can then show charge points of the same group together under one node, without a MeterHub virtual meter. Only for display: measuring and control stay unchanged. Contract 1.14 (field groupName).',
         'New: reading and writing at the same wallbox no longer collide. Many wallboxes and gateways accept only ONE Modbus TCP connection at a time; so far a control command could be refused while the read timer was connected. Reads and writes are now locked against each other per device, a read cycle uses one connection, and a failed write is tried once more. New variables “Write failures (count)”, “Last write failure at/(reason)” and “Last successful write at” show whether commands arrive; the EMS evaluates them.',
@@ -3658,6 +3660,13 @@ class ChargerHub extends IPSModule
         $this->RegisterAttributeInteger('MeasuredPhases', 0);
         $this->RegisterAttributeInteger('MeasuredAt', 0);
         $this->RegisterAttributeInteger('CalibPlug', -1);
+        // Erreichbarkeit und Wiederfinden nach Adresswechsel (go-e: per DNS-SD nach der gelernten Seriennummer).
+        $this->RegisterAttributeInteger('FailCount', 0);
+        $this->RegisterAttributeInteger('DownSince', 0);
+        $this->RegisterAttributeString('DeviceSerialLearned', '');   // JSON {host: eingetragene Adresse, serial}
+        $this->RegisterAttributeString('HostFound', '');             // JSON {entered: eingetragene, current: gefundene Adresse}
+        $this->RegisterAttributeInteger('HostSearchAt', 0);
+        $this->RegisterAttributeBoolean('WrongDevice', false);       // unter der Adresse meldet sich eine andere Wallbox
         // Zeitpunkt (Unix-Timestamp) des letzten erfolgreichen Lesezyklus —
         // siehe SetVarBool()/GetFunctions() 'lastSeenAt', contractVersion 1.3.
         $this->RegisterAttributeInteger('LastSeenAt', 0);
@@ -3863,6 +3872,10 @@ class ChargerHub extends IPSModule
         if ($this->ReadAttributeBoolean('Calibrating')) {
             $this->CalibFinish(false, CHUB_Text::t('Aborted: configuration applied.'));
         }
+        $this->WriteAttributeInteger('FailCount', 0);
+        $this->WriteAttributeInteger('DownSince', 0);
+        $this->WriteAttributeBoolean('WrongDevice', false);
+        $this->WriteAttributeInteger('HostSearchAt', 0);
         // Treiber-Merker („Register nicht vorhanden") bei jedem Übernehmen zurücksetzen.
         $this->WriteAttributeString('DriverFlags', '{}');
         if (!$this->ReadPropertyBoolean('PlugTimes')) {
@@ -3950,7 +3963,7 @@ class ChargerHub extends IPSModule
     // Rückgabewert: true nur, wenn tatsächlich geschrieben wurde.
     public function ClearForceLock(): bool
     {
-        if ($this->ReadPropertyString('Manufacturer') !== 'goe') {
+        if ($this->ReadPropertyString('Manufacturer') !== 'goe' || $this->ReadAttributeBoolean('WrongDevice')) {
             return false;
         }
         if ($this->ReadPropertyString('Host') === '') {
@@ -4114,6 +4127,9 @@ class ChargerHub extends IPSModule
         if (!$this->ReadDeviceOnce()) {
             return;
         }
+        if ($this->lastReadOk !== null) {
+            $this->TrackReachability($this->lastReadOk);
+        }
         if ($this->ReadPropertyString('Manufacturer') === 'goe' && $this->ReadPropertyBoolean('MqttCardsEnabled')) {
             // Die Seriennummer (fürs Topic nötig) ist erst NACH dem ersten
             // erfolgreichen Modbus-Lesevorgang bekannt — daher hier statt in
@@ -4152,7 +4168,14 @@ class ChargerHub extends IPSModule
                 $mb->beginBatch();
             }
             try {
-                $this->GetDriver()->readValues($mb, $this);
+                $this->lastReadOk = null;
+                // Meldet sich unter der Adresse eine ANDERE Wallbox (nach einem Adresstausch), werden ihre Werte nicht gelesen.
+                if ($this->CheckDeviceSerial($mb)) {
+                    $this->GetDriver()->readValues($mb, $this);
+                    $this->LearnDeviceSerial($mb);
+                } else {
+                    $this->SetVarBool('connected', false);
+                }
             } finally {
                 if ($batch) {
                     $mb->endBatch();
@@ -4162,6 +4185,169 @@ class ChargerHub extends IPSModule
             $this->IoLockLeave();
         }
         return true;
+    }
+
+    // ---- Erreichbarkeit und Adresswechsel (Vorfall 14.12.2026: die FRITZ!Box vergab neue DHCP-Adressen) -----------------
+    // Nach DOWN_AFTER erfolglosen Lesezyklen: Instanzstatus 201 und Meldung. go-e meldet sich per mDNS
+    // (_go-e_go-eCharger._tcp, TXT „serial“): dann wird höchstens alle SEARCH_EVERY Sekunden nach der gelernten
+    // Seriennummer gesucht und die neue Adresse in ein Attribut geschrieben. Die Property „Host“ gehört dem Nutzer und
+    // wird nie überschrieben; ändert er sie, gilt wieder seine Adresse.
+    private const DOWN_AFTER   = 3;
+    private const SEARCH_EVERY = 300;
+    private const GOE_SERVICE  = '_go-e_go-eCharger._tcp';
+    private const DNSSD_GUID   = '{780B2D48-916C-4D59-AD35-5A429B2355A5}';
+
+    private ?bool $lastReadOk = null;
+
+    // Adresse, unter der die Wallbox angesprochen wird: die wiedergefundene (nur go-e, solange „Host“ unverändert) oder die eingetragene.
+    private function EffHost(): string
+    {
+        $entered = $this->ReadPropertyString('Host');
+        if ($this->ReadPropertyString('Manufacturer') !== 'goe') {
+            return $entered;
+        }
+        $f = json_decode($this->ReadAttributeString('HostFound'), true);
+        return (is_array($f) && ($f['entered'] ?? null) === $entered && (string)($f['current'] ?? '') !== '') ? (string)$f['current'] : $entered;
+    }
+
+    private function SearchPossible(): bool
+    {
+        return $this->ReadPropertyString('Manufacturer') === 'goe' && $this->ReadPropertyString('ConnectionType') !== 'gateway';
+    }
+
+    private function LearnedSerial(): string
+    {
+        $j = json_decode($this->ReadAttributeString('DeviceSerialLearned'), true);
+        return (is_array($j) && ($j['host'] ?? null) === $this->ReadPropertyString('Host')) ? (string)($j['serial'] ?? '') : '';
+    }
+
+    private function ReadDeviceSerial($mb): string
+    {
+        $r = $mb->readInput(GoeChargerDriver::REG_SNR, 6);
+        return ($r === null) ? '' : trim((string)$mb->readStr($r, 0, 6), " \0");
+    }
+
+    // false, wenn sich unter der Adresse eine andere go-e meldet. Ohne gelernte Seriennummer oder ohne Antwort: true.
+    private function CheckDeviceSerial($mb): bool
+    {
+        if (!$this->SearchPossible()) {
+            return true;
+        }
+        $want = CHUB_Find::serial($this->LearnedSerial());
+        if ($want === '') {
+            return true;
+        }
+        $got = CHUB_Find::serial($this->ReadDeviceSerial($mb));
+        if ($got === '') {
+            return true;
+        }
+        $wrong = ($got !== $want);
+        if ($wrong && !$this->ReadAttributeBoolean('WrongDevice')) {
+            $this->LogMessage(CHUB_Text::t('At %s another wallbox answers (serial number %s instead of %s). Its values are not read and nothing is written to it.', $this->EffHost(), $got, $want), KL_WARNING);
+            $this->WriteAttributeInteger('HostSearchAt', 0); // sofort suchen
+        }
+        $this->WriteAttributeBoolean('WrongDevice', $wrong);
+        return !$wrong;
+    }
+
+    private function LearnDeviceSerial($mb): void
+    {
+        if (!$this->SearchPossible() || $this->lastReadOk !== true || $this->LearnedSerial() !== '') {
+            return;
+        }
+        $serial = $this->ReadDeviceSerial($mb);
+        if (CHUB_Find::serial($serial) !== '') {
+            $this->WriteAttributeString('DeviceSerialLearned', (string)json_encode(['host' => $this->ReadPropertyString('Host'), 'serial' => $serial]));
+        }
+    }
+
+    private function TrackReachability(bool $ok): void
+    {
+        if ($ok) {
+            if ($this->ReadAttributeInteger('DownSince') > 0 && $this->ReadAttributeInteger('FailCount') >= self::DOWN_AFTER) {
+                $this->LogMessage(CHUB_Text::t('Wallbox at %s is reachable again.', $this->EffHost()), KL_MESSAGE);
+                $this->SetStatus(102);
+            }
+            $this->WriteAttributeInteger('FailCount', 0);
+            $this->WriteAttributeInteger('DownSince', 0);
+            return;
+        }
+        $n = $this->ReadAttributeInteger('FailCount') + 1;
+        $this->WriteAttributeInteger('FailCount', $n);
+        if ($this->ReadAttributeInteger('DownSince') === 0) {
+            $this->WriteAttributeInteger('DownSince', time());
+        }
+        if ($n < self::DOWN_AFTER) {
+            return;
+        }
+        if ($n === self::DOWN_AFTER) {
+            $this->LogMessage($this->UnreachableText(), KL_WARNING);
+        }
+        $this->SetStatus(201);
+        $this->SearchNewAddress();
+    }
+
+    private function UnreachableText(): string
+    {
+        return CHUB_Text::t('Wallbox at %s not reachable (since %s). Has the address changed?', $this->EffHost(), date('d.m.Y H:i', $this->ReadAttributeInteger('DownSince') ?: time()));
+    }
+
+    // Nach der gelernten Seriennummer suchen; true, wenn die Wallbox unter einer neuen Adresse gefunden wurde.
+    private function SearchNewAddress(): bool
+    {
+        $serial = $this->LearnedSerial();
+        if (!$this->SearchPossible() || $serial === '' || time() - $this->ReadAttributeInteger('HostSearchAt') < self::SEARCH_EVERY) {
+            return false;
+        }
+        $this->WriteAttributeInteger('HostSearchAt', time());
+        $new = CHUB_Find::addressForSerial($this->NetworkCandidates(), $serial);
+        $old = $this->EffHost();
+        if ($new === null || $new === $old) {
+            return false;
+        }
+        $entered = $this->ReadPropertyString('Host');
+        $this->WriteAttributeString('HostFound', (string)json_encode(['entered' => $entered, 'current' => $new]));
+        $this->WriteAttributeBoolean('WrongDevice', false);
+        $this->LogMessage(CHUB_Text::t('Wallbox no longer reachable at %s, found at %s: the module uses the new address. Please enter it, or better give the wallbox a fixed address in your router.', $old, $new), KL_WARNING);
+        return true;
+    }
+
+    // go-e-Geräte aus Symcons DNS-SD-Instanz; ohne DNS-SD leer.
+    protected function NetworkCandidates(): array
+    {
+        if (!function_exists('ZC_QueryServiceType') || !function_exists('ZC_QueryService')) {
+            return [];
+        }
+        $dnssd = IPS_GetInstanceListByModuleID(self::DNSSD_GUID);
+        if ($dnssd === []) {
+            return [];
+        }
+        $out = [];
+        $services = @ZC_QueryServiceType($dnssd[0], self::GOE_SERVICE, '');
+        foreach (is_array($services) ? $services : [] as $d) {
+            $a = @ZC_QueryService($dnssd[0], (string)($d['Name'] ?? ''), (string)($d['Type'] ?? self::GOE_SERVICE), (string)($d['Domain'] ?? 'local'));
+            $a = (is_array($a) && isset($a[0])) ? $a[0] : null;
+            if ($a === null) {
+                continue;
+            }
+            $out[] = [
+                'txt'     => CHUB_Find::txt((array)($a['TXTRecords'] ?? [])),
+                'address' => (string)($a['IPv4'][0] ?? rtrim((string)($a['Host'] ?? ''), '.')),
+            ];
+        }
+        return $out;
+    }
+
+    // Formularzeile zur Verbindung: nur bei neuer Adresse oder Ausfall, sonst ''.
+    private function HostStatusLine(): string
+    {
+        if ($this->ReadAttributeInteger('FailCount') >= self::DOWN_AFTER) {
+            return '⚠️ ' . $this->UnreachableText();
+        }
+        if ($this->EffHost() !== $this->ReadPropertyString('Host')) {
+            return CHUB_Text::t('🔀 The wallbox has a new address: now %s (entered: %s). Please enter it, or better give the wallbox a fixed address in your router.', $this->EffHost(), $this->ReadPropertyString('Host'));
+        }
+        return '';
     }
 
     // ---- Gerätesperre (SUITE.md Stolperstein 31, Vorfall Paul 15.11.2026 bei InverterHub) ----------------------
@@ -4182,7 +4368,7 @@ class ChargerHub extends IPSModule
         if (!$ascii && $this->ReadPropertyString('ConnectionType') === 'gateway') {
             return null;
         }
-        return 'CHUB_IO_' . $this->ReadPropertyString('Host') . ':' . $this->ReadPropertyInteger('Port');
+        return 'CHUB_IO_' . $this->EffHost() . ':' . $this->ReadPropertyInteger('Port');
     }
 
     // Eine Verbindung für den ganzen Lesezyklus nur beim einfachen Modbus-TCP-Weg: nicht bei ASCII (eigener Socket
@@ -4282,7 +4468,9 @@ class ChargerHub extends IPSModule
                 $this->SetVarStr('dup_warning', CHUB_Text::t('⚠️ Two controllers on one wallbox — set “Who controls?” to “Other” on one of the connections.'));
             }
         } else {
-            $this->SetStatus(102);
+            if ($this->ReadAttributeInteger('FailCount') < self::DOWN_AFTER) {
+                $this->SetStatus(102);
+            }
             if ($dupID) {
                 $this->SetVarStr('dup_warning', '');
             }
@@ -4919,6 +5107,12 @@ class ChargerHub extends IPSModule
         // Schreiben unter der Gerätesperre (wartet länger als der Lesezyklus), eine Verbindung je Versuch und ein
         // Wiederholversuch nach 1,5 s bei Verbindungs-/Zeitüberschreitungsfehler (SUITE.md Stolperstein 31). Die
         // Steuerwerte sind idempotent; eine Modbus-Exception (Gerät lehnt ab) wird nicht wiederholt.
+        if ($this->ReadAttributeBoolean('WrongDevice')) {
+            $reason = CHUB_Text::t('another wallbox answers at this address');
+            $this->LogMessage(CHUB_Text::t('Write error %s: %s', $Ident, $reason), KL_ERROR);
+            $this->RecordWriteResult($Ident, false, $reason);
+            return false;
+        }
         if (!$this->IoLockEnter(20000)) {
             $this->LogMessage(CHUB_Text::t('Write error %s: %s', $Ident, CHUB_Text::t('device busy, another access did not finish in time')), KL_ERROR);
             $this->RecordWriteResult($Ident, false, CHUB_Text::t('device busy, another access did not finish in time'));
@@ -5370,7 +5564,7 @@ class ChargerHub extends IPSModule
     protected function GoeHttpGet(string $path): ?string
     {
         $ctx = stream_context_create(['http' => ['timeout' => 2.0, 'ignore_errors' => true]]);
-        $r = @file_get_contents('http://' . $this->ReadPropertyString('Host') . $path, false, $ctx);
+        $r = @file_get_contents('http://' . $this->EffHost() . $path, false, $ctx);
         return $r === false ? null : (string)$r;
     }
 
@@ -5384,7 +5578,7 @@ class ChargerHub extends IPSModule
     // Takt (alle 5 s): Daten senden und, seltener, Status lesen. Ein Fehler hier beeinflusst Modbus nicht.
     public function GoeFeedTick()
     {
-        if (!$this->ReadPropertyBoolean('Active') || !$this->GoeHttpWanted()) {
+        if (!$this->ReadPropertyBoolean('Active') || !$this->GoeHttpWanted() || $this->ReadAttributeBoolean('WrongDevice')) {
             return;
         }
         if ($this->ReadPropertyBoolean('GoePvFeed')) {
@@ -5903,7 +6097,7 @@ class ChargerHub extends IPSModule
             // (IP/Hostname) ist bei JEDEM Treiber vorhanden und daher der
             // zuverlässigere Abgleichspunkt.
             'deviceSerial'       => trim((string)$this->GetVarValue('dev_serial')),
-            'deviceHost'         => $this->ReadPropertyString('Host'),
+            'deviceHost'         => $this->EffHost(),
             'manufacturer'       => $this->ReadPropertyString('Manufacturer'),
             // 1.5: weicher Dubletten-Marker (EMS/MeterHub-Abstimmung,
             // 13.09.2026, Ergänzung zum harten CHUB_SetActive()): null = zählt
@@ -6068,7 +6262,7 @@ class ChargerHub extends IPSModule
     {
         if ($this->ReadPropertyString('Manufacturer') === 'openwb') {
             return new CHUB_OpenWBHttpClient(
-                $this->ReadPropertyString('Host'),
+                $this->EffHost(),
                 $this->ReadPropertyInteger('OpenWBHttpPort'),
                 $this->ReadPropertyInteger('OpenWBChargePointID'),
                 $this->ReadPropertyBoolean('OpenWBHTTPS'),
@@ -6082,7 +6276,7 @@ class ChargerHub extends IPSModule
         // gewählten Verbindungsweg.
         if (in_array($this->ReadPropertyString('Manufacturer'), self::ASCII_MANUFACTURERS, true)) {
             return new CHUB_ModbusAsciiClient(
-                $this->ReadPropertyString('Host'),
+                $this->EffHost(),
                 $this->ReadPropertyInteger('Port'),
                 $this->ReadPropertyInteger('UnitId')
             );
@@ -6092,7 +6286,7 @@ class ChargerHub extends IPSModule
             // SendDataToParent() daher nicht selbst aufrufen — Callback aus
             // diesem (IPSModule-)Kontext übergeben.
             $gw = new CHUB_ModbusGatewayClient(
-                $this->ReadPropertyString('Host'),
+                $this->EffHost(),
                 $this->ReadPropertyInteger('Port'),
                 $this->ReadPropertyInteger('UnitId'),
                 fn ($payload) => $this->ForwardViaBridge($payload)
@@ -6101,7 +6295,7 @@ class ChargerHub extends IPSModule
             return $gw;
         }
         $client = new CHUB_ModbusTcpClient(
-            $this->ReadPropertyString('Host'),
+            $this->EffHost(),
             $this->ReadPropertyInteger('Port'),
             $this->ReadPropertyInteger('UnitId')
         );
@@ -6293,6 +6487,7 @@ class ChargerHub extends IPSModule
                         ['type' => 'PasswordTextBox', 'name' => 'OpenWBBearerToken', 'caption' => 'Bearer token (optional; requires HTTPS)', 'visible' => $openWB],
                         ['type' => 'Button', 'name' => 'OpenWBTokenButton', 'caption' => 'Store token (field is cleared afterwards; an empty field deletes the stored token)', 'onClick' => 'echo CHUB_SetOpenWBToken($id, $OpenWBBearerToken);', 'visible' => $openWB],
                         ['type' => 'Label', 'name' => 'OpenWBInfoLabel', 'caption' => 'Only the openWB Primary address belongs here (NOT the Pro). A Bearer token is never sent over plain HTTP. The chargepoint ID must be explicitly selected; automatic selection is deliberately disabled.', 'visible' => $openWB],
+                        ['type' => 'Label', 'name' => 'HostStatusLabel', 'caption' => $this->HostStatusLine(), 'visible' => $this->HostStatusLine() !== ''],
                         ['type' => 'NumberSpinner', 'name' => 'ChargePointNo', 'caption' => '🆕 Charge point number (CHARX only; 1000 = no. 1, 2000 = no. 2 …)', 'minimum' => 1, 'maximum' => 48, 'visible' => $this->ReadPropertyString('Manufacturer') === 'charx'],
                         // Feld-Sichtbarkeit statt nur Warntext (Fund/Fix MeterHub, 18.09.2026):
                         // Host/Port/Unit ID sehen sonst wie benutzbar aus, greifen im
@@ -7266,6 +7461,9 @@ class ChargerHub extends IPSModule
         // 12.09.2026 — eine Wallbox, die nichts mehr liest, aber ihre
         // zuletzt bekannten Werte unverändert weiterreicht (0 W), sah für
         // den Konsumenten wie eine gültige Momentanmessung aus.
+        if ($ident === 'connected') {
+            $this->lastReadOk = $value;
+        }
         if ($ident === 'connected' && $value === true) {
             $this->WriteAttributeInteger('LastSeenAt', time());
         }
