@@ -620,7 +620,10 @@ function contract18(string $mfr, array $attrs, array $vars): array {
     return $h->GetFunctions()[0];
 }
 $c1 = contract18('goe', ['DevicePhaseSwitch' => 1, 'DevicePhases' => 3], ['ctl_phase_mode' => 41001]);
-check('Vertrag 1.15: contractVersion 1.15', $c1['contractVersion'] === '1.15');
+check('Vertrag 1.16: contractVersion 1.16', $c1['contractVersion'] === '1.16');
+check('Vertrag 1.16: gemessener Hersteller (go-e) bleibt measured true und ohne energyMeasured', $c1['measured'] === true && !array_key_exists('energyMeasured', $c1));
+$ablC = contract18('abl', [], []);
+check('Vertrag 1.16: ABL meldet geschätzte Leistung und hochgerechnete Energie (measured und energyMeasured false)', $ablC['measured'] === false && ($ablC['energyMeasured'] ?? null) === false);
 check('Vertrag 1.15: keine Messung, kein Plan als Grundzustand', $c1['calibrating'] === false && $c1['measuredMaxPowerW'] === 0 && $c1['measuredPhases'] === 0 && $c1['measuredAt'] === 0 && $c1['planWindows'] === []);
 // Messung der Ladegeschwindigkeit: reine Hilfsfunktionen
 check('Messung: Stromstufen 6..16 A', CHUB_Calib::steps(6, 16) === [6, 8, 10, 13, 16]);

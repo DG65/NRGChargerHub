@@ -3505,7 +3505,7 @@ class ChargerHub extends IPSModule
     // für die Formular-Optik (SUITE.md, Referenz InverterHub).
     private const NEWS_VERSION = '0.18.0';
     // Modulversion für die Anzeige im Doku-Panel (gleich library.json, Prüfstand vergleicht).
-    private const VERSION = '0.18.0';
+    private const VERSION = '0.18.1';
     private const MODBUS_GATEWAY_GUID = '{A5F663AB-C400-4FE5-B207-4D67CC030564}';
     private const BRIDGE_GUID = '{70A95152-45C4-4E07-9563-FB3AF5D88A40}';
     private const LICENSE_URL = 'https://github.com/DG65/NRGChargerHub/blob/beta/LICENSE';
@@ -6028,6 +6028,8 @@ class ChargerHub extends IPSModule
             $energyID = $this->FindVarByIdent('energy_session');
         }
 
+        // Treiber ohne Leistungs- und Energieregister (ABL): beide Werte aus Phasenströmen geschätzt bzw. aufintegriert.
+        $estimated = in_array($this->ReadPropertyString('Manufacturer'), self::ASCII_MANUFACTURERS, true);
         $fn = [
             // Vertragsversion Major.Minor (Verbund-Konvention, siehe SUITE.md
             // im EMS-Repo). Konsumenten prüfen die Major; additive Felder
@@ -6047,13 +6049,15 @@ class ChargerHub extends IPSModule
             // 1.14: groupName (optional, vom Nutzer gesetzter Gruppenname zum Zusammenfassen von Ladepunkten, '' = keine).
             // 1.15: calibrating/measuredMaxPowerW/measuredPhases/measuredAt (Messung der Ladegeschwindigkeit) und planWindows
             // (geplante Ladefenster von außen, CHUB_SetPlanWindows).
-            'contractVersion'    => '1.15',
+            // 1.16: energyMeasured (nur wenn false: Energie ist hochgerechnet) und measured false bei geschätzter Leistung (ABL).
+            'contractVersion'    => '1.16',
             'contractType'       => 'charger',
             'function'           => 'charger',
             'label'              => IPS_GetName($this->InstanceID),
             'powerID'            => $powerID ?: 0,
             'energyImportID'     => $energyID ?: 0,
-            'measured'           => true,
+            // ABL: Leistung (Summe der Phasenströme mal 230 V) und Energie (daraus aufintegriert) sind Schätzungen, keine Messwerte.
+            'measured'           => !$estimated,
             'chargeEnableID'     => $enableID ?: 0,
             'currentLimitID'     => $limitID ?: 0,
             // Fahrzeug angesteckt (optional, 0 wenn die Wallbox es nicht
@@ -6152,6 +6156,10 @@ class ChargerHub extends IPSModule
         $fn['failsafeSec'] = 0;
         // 1.14: Gruppenname, vom Nutzer gesetzt (leer = keine Gruppe). Nur zum Zusammenfassen in der Darstellung.
         $fn['groupName'] = mb_substr(trim($this->ReadPropertyString('GroupName')), 0, 60);
+        // 1.16: false = Energiezähler ist hochgerechnet (SUITE.md energyMeasured). Fehlt das Feld, gilt ein echter Zählerstand.
+        if ($estimated) {
+            $fn['energyMeasured'] = false;
+        }
         // 1.15: Messung der Ladegeschwindigkeit. calibrating = true, solange sie läuft (ein Regler fasst die Wallbox dann nicht
         // an). measuredMaxPowerW/measuredPhases/measuredAt: letztes Ergebnis für das angesteckte Fahrzeug, 0 = unbekannt
         // (gelöscht beim Abstecken). measuredPhases ist eine Schätzung aus der Messung, nicht vom Gerät gemeldet.
