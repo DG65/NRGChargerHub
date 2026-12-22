@@ -5,7 +5,7 @@ Easee, Wallbox Pulsar oder eine Cloud-Anbindung) und es für das EMS und die Anz
 wollen. Das eigene Modul bleibt dabei ein eigenständiges Modul. Es muss weder ChargerHub noch ein anderes NRG-Stack-Modul
 installiert haben, und ChargerHub braucht das Fremdmodul nicht.
 
-Gemeint ist der **Vertrag `charger`, Version 1.15**. Er wird von ChargerHub (`CHUB_GetFunctions`) angeboten. Dieselbe
+Gemeint ist der **Vertrag `charger`, Version 1.16**. Er wird von ChargerHub (`CHUB_GetFunctions`) angeboten. Dieselbe
 Feldliste verwenden auch OCPPHub und ChargerEEBUSHub.
 
 ## Das Prinzip in drei Sätzen
@@ -33,7 +33,7 @@ Felder sind optional. **Fehlt ein optionales Feld, heißt das „unbekannt“, n
 
 | Feld | Pflicht | Bedeutung |
 |---|---|---|
-| `contractVersion` | ja | `'1.15'`. Konsumenten prüfen die Hauptversion (vor dem Punkt). Fehlt das Feld, gilt `'1.0'`. |
+| `contractVersion` | ja | `'1.16'`. Konsumenten prüfen die Hauptversion (vor dem Punkt). Fehlt das Feld, gilt `'1.0'`. |
 | `function` | ja | immer `'charger'` |
 | `contractType` | empfohlen | immer `'charger'`. Das EMS erkennt den Eintrag daran (ältere Einträge ohne das Feld werden über `function` erkannt). |
 | `label` | ja | Anzeigename des Ladepunkts (meist der Instanzname) |
@@ -53,6 +53,7 @@ Felder sind optional. **Fehlt ein optionales Feld, heißt das „unbekannt“, n
 | `measuredMaxPowerW` | nein | Höchste beim angesteckten Fahrzeug gemessene Ladeleistung in Watt, `0` oder fehlend = unbekannt. Hilft einem Planer, die Dauer einer Ladung zu berechnen. Wenn dein Modul die Ladegeschwindigkeit selbst kennt, kannst du sie hier melden |
 | `calibrating` | nein | `true`, solange dein Modul die Wallbox misst oder testet und kein Regler schreiben soll |
 | `planWindows` | nein | Geplante Ladefenster als Liste von `{"from": Unixzeit, "to": Unixzeit}`, falls dein Modul sie kennt. Ein Dashboard kann sie im Tagesplan zeigen |
+| `energyMeasured` | nein | Nur angeben, wenn `false`: dein Energiezähler ist aus der Leistung hochgerechnet und kein echter Zählerstand. Dann auch `measured` auf `false` setzen, wenn die Leistung geschätzt ist. Solche Werte dienen der Anzeige, nie der Regelung, und eine Abrechnung überspringt sie. Fehlt das Feld, gilt ein echter Zählerstand |
 | `plugStateID` | nein | Variablen-ID „Fahrzeug angesteckt“ (Bool), `0` wenn die Wallbox es nicht meldet |
 | `stateID`, `errorCodeID` | nein | Variablen-ID von Ladestatus (Integer) bzw. Fehlercode (Integer, `0` = kein Fehler). Ein Fehlercode ungleich 0 sperrt im EMS die Freigabe. |
 | `deviceSerial`, `deviceHost`, `manufacturer` | nein | Seriennummer, Adresse und Herstellerschlüssel des Geräts, für die Doppelanbindung (siehe unten) |
@@ -227,7 +228,7 @@ class MeineWallbox extends IPSModule
         $max = $this->ReadPropertyInteger('MaxCurrent');
         $managedBy = $this->ReadPropertyString('ManagedBy');
         return [[
-            'contractVersion'   => '1.15',
+            'contractVersion'   => '1.16',
             'function'          => 'charger',
             'contractType'      => 'charger',
             'label'             => IPS_GetName($this->InstanceID),
