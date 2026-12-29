@@ -4085,7 +4085,7 @@ class ChargerHub extends IPSModule
         if ($ok) {
             @$this->UpdateFormField('ConnTestResult', 'caption', CHUB_Text::t('✅ Connection successful, data read (%s).', $ts));
         } else {
-            $hint = CHUB_Text::t('Check IP address/port/unit ID.');
+            $hint = $this->DirectConnectionHint();
             if ($this->ReadPropertyString('Manufacturer') === 'openwb') {
                 $hint = CHUB_Text::t('Check openWB Primary hostname, HTTP port, chargepoint ID and simpleAPI availability.');
                 $detail = $this->ReadAttributeString('OpenWBLastError');
@@ -4105,6 +4105,51 @@ class ChargerHub extends IPSModule
             }
             @$this->UpdateFormField('ConnTestResult', 'caption', CHUB_Text::t('❌ Connection failed (%s) — %s', $ts, $hint));
         }
+    }
+
+    // Meldung für „Verbindung testen“ beim direkten Weg: unterscheidet „Port nicht offen“ von „Port offen, aber keine Antwort“
+    // und nennt die häufigsten Ursachen je Hersteller (bei go-e ist Modbus ab Werk ausgeschaltet).
+    private function DirectConnectionHint(): string
+    {
+        $maker = $this->ReadPropertyString('Manufacturer');
+        $host = $this->EffHost();
+        if (trim($host) === '') {
+            return CHUB_Text::t('Enter the IP address or hostname of the wallbox first.');
+        }
+        if ($this->ReadAttributeBoolean('WrongDevice')) {
+            return CHUB_Text::t('Another wallbox answers at this address (different serial number). Check the address.');
+        }
+        $port = $this->ReadPropertyInteger('Port');
+        $error = $this->PortError($host, $port);
+        if ($error !== '') {
+            $hint = CHUB_Text::t('Nothing answers at %s port %d (%s). Check the address and whether the wallbox is switched on.', $host, $port, $error);
+            if ($maker === 'goe') {
+                $hint .= ' ' . CHUB_Text::t('go-e: switch on Modbus in the go-e app (Internet → Advanced settings → Modbus). If it is already on, switch it off and on again once.');
+            } elseif (in_array($maker, self::ASCII_MANUFACTURERS, true)) {
+                $hint .= ' ' . CHUB_Text::t('ABL needs an RS485-to-Ethernet converter: enter its address and port.');
+            }
+            return $hint;
+        }
+        $hint = CHUB_Text::t('The port %d at %s is open, but no usable answer arrived. Check the unit ID and whether the manufacturer is chosen correctly.', $port, $host);
+        if ($maker === 'keba') {
+            $hint .= ' ' . CHUB_Text::t('KEBA: the factory unit ID is 255.');
+        } elseif (in_array($maker, ['alfen', 'heidelberg'], true)) {
+            $hint .= ' ' . CHUB_Text::t('The factory unit ID is 1.');
+        } elseif ($maker === 'goe') {
+            $hint .= ' ' . CHUB_Text::t('go-e: switch Modbus off and on again once in the go-e app.');
+        }
+        return $hint;
+    }
+
+    // '' wenn der Port offen ist, sonst der Grund. Eigene Methode, damit der Prüfstand sie ersetzen kann.
+    protected function PortError(string $host, int $port): string
+    {
+        $sock = @fsockopen($host, $port, $errno, $errstr, 3.0);
+        if ($sock === false) {
+            return $errstr !== '' ? $errstr : (string)$errno;
+        }
+        fclose($sock);
+        return '';
     }
 
     public function Update()
