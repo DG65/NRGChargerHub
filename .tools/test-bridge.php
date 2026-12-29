@@ -698,6 +698,19 @@ $wd = new NetHub(822); $wd->prop = ['Manufacturer' => 'goe', 'Active' => true, '
 $wd->WriteAttributeBoolean('WrongDevice', true);
 $res = (new ReflectionMethod($wd, 'ApplyControlWrite'))->invoke($wd, 'ctl_enable', true);
 check('Falsche Wallbox unter der Adresse: nichts wird geschrieben', $res === false && count(array_filter($wd->logs, fn ($l) => $l[0] === KL_ERROR && strpos($l[1], 'andere Wallbox') !== false)) === 1);
+// „Verbindung testen“: verständliche Ursache
+class PortHub extends ChargerHub { public string $portErr = ''; protected function PortError(string $host, int $port): string { return $this->portErr; } }
+$ph = new PortHub(840); $ph->prop = ['Manufacturer' => 'goe', 'Host' => '10.0.0.5', 'Port' => 502];
+$pm = new ReflectionMethod($ph, 'DirectConnectionHint');
+$ph->portErr = 'Connection refused';
+$h = $pm->invoke($ph);
+check('Verbindungstest: Port zu bei go-e nennt Adresse, Grund und das Einschalten von Modbus', strpos($h, '10.0.0.5') !== false && strpos($h, 'Connection refused') !== false && strpos($h, 'go-e-App') !== false);
+$ph->portErr = '';
+check('Verbindungstest: Port offen, aber keine Antwort -> Unit-ID/Hersteller prüfen', strpos($pm->invoke($ph), 'ist offen') !== false);
+$ph->prop['Manufacturer'] = 'keba';
+check('Verbindungstest: KEBA nennt Unit-ID 255', strpos($pm->invoke($ph), '255') !== false);
+$ph->prop['Host'] = '';
+check('Verbindungstest: ohne Adresse zuerst Adresse eintragen', strpos($pm->invoke($ph), 'zuerst die IP-Adresse') !== false);
 check('Messung: bei inaktiver Instanz nicht gestartet', strpos($mHub2->MeasureChargeCurve(), 'inaktiv') !== false);
 $mHub3 = new ChargerHub(805); $mHub3->prop = ['Manufacturer' => 'goe', 'Active' => true, 'ManagedBy' => 'tibber'];
 check('Messung: bei fremdem Regler nicht gestartet', strpos($mHub3->MeasureChargeCurve(), 'anderer Regler') !== false);
