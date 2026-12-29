@@ -5,7 +5,7 @@ Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.0.0/).
 
 Ältere Versionen: [CHANGELOG-Archiv.md](CHANGELOG-Archiv.md)
 
-## [Unveröffentlicht]
+## [0.18.2] - 2026-12-29
 
 ### Changed
 - **„Verbindung testen“ sagt, woran es liegt:** unterscheidet „unter der Adresse antwortet nichts“ (mit Grund) von „Port offen, aber
